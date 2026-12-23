@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { linkedInHref } from '../career/sanitize';
 import { CareerProfile, fmtDuration, fmtMonth, fmtRange } from '../career/types';
 import { encodeChallenge, encodeInputs } from '../records/challenge';
 import { leaderboard } from '../records/leaderboard';
@@ -53,7 +54,11 @@ export function Results({
     [fallback, setFallback] = useState(''),
     [name, setName] = useState(() => kv.get('driver', '')),
     [posted, setPosted] = useState(false),
-    [shareName, setShareName] = useState(false);
+    [shareName, setShareName] = useState(false),
+    [busy, setBusy] = useState(false),
+    [link, setLink] = useState(
+      () => kv.get('linkedin', '') || (mine && profile.slug ? `linkedin.com/in/${profile.slug}` : ''),
+    );
   const best = getSectors(track.id),
     sectors = track.stages.map((s, i) => ({
       s,
@@ -114,30 +119,40 @@ export function Results({
       setSay('The poster was not saved.');
     }
   };
+  const board = boardOf(track),
+    // Another person's career stays theirs: a lap on it can be posted only if they opened it themselves.
+    sharing = mine && board.kind === 'track';
   const post = async () => {
-    const n = name.trim();
-    if (!n) {
-      setSay('Enter the name to show on the leaderboard.');
-      return;
-    }
-    kv.set('driver', n);
+    const n = name.trim(),
+      li = link.trim() ? linkedInHref(link) : null;
+    if (!n) return setSay('Enter the name to show on the leaderboard.');
+    if (link.trim() && !li)
+      return setSay(
+        'That LinkedIn link does not look right. It should be like linkedin.com/in/your-name, or leave it empty.',
+      );
+    setBusy(true);
     try {
-      const lb = await leaderboard();
-      await lb.submit(boardOf(track).id, {
-        name: n.slice(0, 24),
-        time: r.time,
-        inputs: encodeInputs(r.inputs),
-        at: Date.now(),
-      });
+      const lb = await leaderboard(),
+        rank = await lb.submit({
+          board: board.id,
+          name: n.slice(0, 24),
+          linkedin: li,
+          time: r.time,
+          inputs: encodeInputs(r.inputs),
+          profile: sharing ? { ...profile, slug: undefined } : undefined,
+        });
+      kv.set('driver', n);
+      kv.set('linkedin', li ?? '');
       setPosted(true);
       setShareName(false);
       setSay(
-        lb.scope === 'shared'
-          ? 'Your time is on the shared leaderboard.'
-          : 'Posted to the leaderboard on this device. This copy of the game has no shared one.',
+        (lb.scope === 'device' ? 'Posted on this device. This copy of the game has no server.' : 'Posted.') +
+          (rank ? ` Your best here is in place ${rank}.` : ''),
       );
-    } catch {
-      setSay('Your time was not posted. You may need to be signed in with permission to add to this page.');
+    } catch (e) {
+      setSay((e as Error).message || 'Your time was not posted. Try again in a moment.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -277,8 +292,26 @@ export function Results({
                     Name on the leaderboard
                     <input id="lb-name" maxLength={24} value={name} onChange={(e) => setName(e.target.value)} />
                   </label>
-                  <button className="go" onClick={() => void post()}>
-                    Post my time
+                  <label>
+                    LinkedIn link, so people can connect with you (optional)
+                    <input
+                      id="lb-link"
+                      inputMode="url"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      placeholder="linkedin.com/in/your-name"
+                      value={link}
+                      onChange={(e) => setLink(e.target.value)}
+                    />
+                  </label>
+                  <p className="hint">
+                    {sharing
+                      ? 'This makes your name, link and lap public, along with the career on this track: jobs, dates, education, skills and certifications. Other people can then race it.'
+                      : 'This makes your name, link and lap public.'}{' '}
+                    You can delete it from Leaderboards on this device.
+                  </p>
+                  <button className="go" disabled={busy} onClick={() => void post()}>
+                    {busy ? 'Posting…' : sharing ? 'Post and share my career' : 'Post my time'}
                   </button>
                 </div>
               ) : (

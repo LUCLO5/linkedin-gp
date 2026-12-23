@@ -45,7 +45,7 @@ Phones get on-screen controls and accelerate by themselves. Standard gamepads wo
 
 ## Getting a profile in
 
-LinkedIn does not allow third parties to read a profile from its URL, and its open API returns only a name and photo. So the game reads what LinkedIn gives members: the **Save to PDF** export, or the **data archive** ZIP or CSVs. Jobs can also be typed in. Files are parsed in the browser and never sent anywhere.
+LinkedIn does not allow third parties to read a profile from its URL, and its open API returns only a name and photo. So the game reads what LinkedIn gives members: the **Save to PDF** export, or the **data archive** ZIP or CSVs. Jobs can also be typed in. Files are parsed in the browser. Nothing leaves the device unless the player posts a time or copies a race code.
 
 ## Layout
 
@@ -57,6 +57,7 @@ LinkedIn does not allow third parties to read a profile from its URL, and its op
 | `src/render`  | Sky, water, city, track, car, particles, post-processing          |
 | `src/game`    | Loop, input, sound, camera and race phases                        |
 | `src/records` | Personal bests, medals, race codes, leaderboards                  |
+| `worker`      | Leaderboard server                                                |
 | `src/ui`      | React interface                                                   |
 
 ## Physics
@@ -65,4 +66,23 @@ The vehicle model is purpose-built rather than a general rigid-body engine. It r
 
 ## Leaderboards
 
-`src/records/leaderboard.ts` uses a shared database when the host page offers one (as claude.ai artifacts do) and this device otherwise. To self-host a global board, implement the two-method `LeaderboardService` against your own API and run `verify` on the server.
+Three boards: the daily track, the demo track, and **Careers**, where people open their own career for others to race. A racer can add their LinkedIn link, which puts a Connect button beside their time.
+
+The server is one Cloudflare Worker with a D1 database (`worker/`). It also serves the game, so there is one address for everything.
+
+- Posting is always a choice, and says exactly what becomes public.
+- Only the person racing their own career can share it. Race codes do not let anyone else post it.
+- **Delete my posts** removes everything sent from that device.
+- The server checks that a time is exactly as long as the lap sent with it. Every player's game then re-drives each lap and hides any that do not reach the line in that time.
+- Names and LinkedIn links are typed in by racers and are not verified. To remove an entry yourself, delete its row from the `runs` table in the Cloudflare dashboard.
+
+Without a server, the game still works and keeps posted times on the device.
+
+### Putting it online
+
+1. In the [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create), create a Worker by importing this repository.
+2. Keep the name `linkedin-gp` and the default deploy command, `npx wrangler deploy`.
+
+Every push to `main` then updates the live game. The tables are created on first use. If you fork this, delete `database_id` from `wrangler.jsonc` and Cloudflare will make a database of your own.
+
+To run the whole thing locally: `npx wrangler dev`.

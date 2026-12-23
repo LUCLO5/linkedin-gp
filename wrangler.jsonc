@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "linkedin-gp",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-17",
+  // Lets a plain `wrangler deploy` build the game first.
+  "build": { "command": "npm run build" },
+  "assets": { "directory": "./dist", "run_worker_first": ["/api/*"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "linkedin-gp", "database_id": "60c49966-a3c7-4ce5-8e05-530dff4e0d82" },
+  ],
+  "ratelimits": [{ "name": "WRITES", "namespace_id": "2701", "simple": { "limit": 12, "period": 60 } }],
+  "observability": { "enabled": true },
+}
