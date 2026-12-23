@@ -1,0 +1,114 @@
+/* Menu: the game is the picture, so the panel stays small. */
+.play {
+  display: grid;
+  gap: 9px;
+}
+.play .go {
+  font-size: 21px;
+  min-height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.play .go .arrow {
+  width: 24px;
+}
+.play small {
+  text-align: center;
+}
+.or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 700;
+}
+.or::before,
+.or::after {
+  content: '';
+  flex: 1;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.35);
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+.tiles button {
+  background: rgba(255, 255, 255, 0.13);
+  border-radius: 12px;
+  padding: 13px 6px 9px;
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  font-weight: 700;
+  font-size: 14.5px;
+  line-height: 1.1;
+  align-content: start;
+}
+.tiles button:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+.tiles svg {
+  width: 27px;
+  height: 27px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.more summary {
+  cursor: pointer;
+  font-weight: 700;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+}
+.more summary::-webkit-details-marker {
+  display: none;
+}
+.more summary::before {
+  content: '';
+  border: 6px solid transparent;
+  border-left-color: currentColor;
+  translate: 3px 0;
+}
+.more[open] summary::before {
+  rotate: 90deg;
+}
+.paste {
+  grid-column: 1 / -1;
+  border-top: 2px solid rgba(255, 255, 255, 0.25);
+  padding-top: 14px;
+  display: grid;
+  gap: 10px;
+}
+.paste .go {
+  justify-self: start;
+}
+@media (max-width: 700px) {
+  .menu {
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  .menu header h1 {
+    font-size: 54px;
+  }
+  .menu footer {
+    font-size: 13px;
+  }
+  .menu:not(.preview) header {
+    margin-top: 30vh;
+  }
+}
+@media (min-width: 701px) and (max-height: 860px) {
+  .tiles button {
+    padding-block: 9px 6px;
+  }
+  .play .go {
+    min-height: 52px;
+  }
+}

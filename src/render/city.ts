@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { Rng } from '../core/rng';
 import type { Track } from '../track/types';
 import { fx, HASH, U } from './shared';
+import { onTrack } from './trackMesh';
 
 const CELL = 46,
   QUAY = 2.4;
@@ -148,27 +149,30 @@ function facade() {
     s.fragmentShader = s.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\n${HASH}\nvarying vec4 vB; varying vec2 vF; varying float vTop; vec2 cellId; float glassK; float litK;`,
+        `#include <common>\n${HASH}\nvarying vec4 vB; varying vec2 vF; varying float vTop; vec2 cellId; float glassK; float litK; vec2 roomF; vec2 roomS;`,
       )
       .replace(
         '#include <map_fragment>',
         `
         float style = vB.y; vec2 px = fwidth(vF);
         vec2 mod_ = style < 1. ? vec2(1.7, 3.8) : style < 2. ? vec2(6.5, 4.) : style < 3. ? vec2(1.25, 7.6) : vec2(3.1, 3.5);
-        vec2 q = vF / mod_, id = floor(q), f = fract(q); cellId = id;
+        vec2 q = vF / mod_, id = floor(q), f = fract(q); cellId = id; roomF = f; roomS = mod_;
         vec2 edge = style < 1. ? vec2(.05, .07) : style < 2. ? vec2(.02, .3) : style < 3. ? vec2(.2, .05) : vec2(.24, .24);
         vec2 aa = px / mod_ * .75;
         vec2 e2 = smoothstep(edge - aa, edge + aa, f) * (1. - smoothstep(1. - edge - aa, 1. - edge + aa, f));
         vec2 avg = 1. - 2. * edge; e2 = mix(e2, avg, smoothstep(.35, 1., aa * 1.6));
-        glassK = e2.x * e2.y * (1. - vTop) * smoothstep(3., 5., vF.y);
+        glassK = e2.x * e2.y * (1. - vTop) * 1.;
         // A mechanical floor every so often breaks up the repeat.
-        float mech = step(.93, h11(floor(vF.y / (mod_.y * 9.)) + vB.x * 91.)) * step(fract(vF.y / (mod_.y * 9.)), .12); glassK *= 1. - mech;
+        float mech = step(.93, h11(floor(vF.y / (mod_.y * 9.)) + vB.x * 91.)) * step(fract(vF.y / (mod_.y * 9.)), .12); glassK *= 1. - mech; // Shop fronts at street level
+        float shop = (1. - vTop) * step(vF.y, 5.2) * step(.6, vF.y); if(shop > .5){ vec2 sf = fract(vec2(vF.x / 4.2, vF.y / 5.2)); glassK = smoothstep(.04, .07, sf.x) * smoothstep(.96, .93, sf.x) * smoothstep(.86, .82, sf.y); }
         vec3 glass = diffuseColor.rgb; float w = h21(id + vB.x * 57.);
         glass *= .82 + .36 * mix(w, .5, smoothstep(.3, 1., max(aa.x, aa.y)));
-        vec3 frame = style < 1. ? glass * .55 + .1 : style < 2. ? vec3(.74, .73, .7) : style < 3. ? vec3(.86, .85, .82) : mix(vec3(.66, .5, .4), vec3(.8, .76, .7), vB.x);
+        vec3 frame = style < 1. ? mix(vec3(.2, .23, .26), vec3(.78), step(.55, vB.x)) : style < 2. ? vec3(.86, .85, .82) : style < 3. ? vec3(.92, .91, .89) : mix(vec3(.74, .64, .55), vec3(.86, .83, .78), vB.x);
+        // Slab edges catch light on top and shade the glass under them.
+        glass *= mix(.62, 1., smoothstep(0., .22, 1. - f.y));
         diffuseColor.rgb = mix(frame, glass, glassK);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.42, .43, .44), vTop);
-        float lit = step(h21(id * 1.7 + vB.x * 33.), vB.z * (.12 + .62 * uNight)); litK = lit * smoothstep(.05, .5, uNight) * glassK;`,
+        float lit = step(h21(id * 1.7 + vB.x * 33.), vB.z * (.1 + .42 * uNight)); litK = lit * smoothstep(.05, .5, uNight) * glassK;`,
       )
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(.75, .07, glassK);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = mix(.0, .92, glassK);')
@@ -181,27 +185,51 @@ function facade() {
         '#include <emissivemap_fragment>',
         `
         vec3 warm = mix(vec3(1., .62, .28), vec3(.75, .88, 1.), step(.72, h21(cellId + vB.x)));
-        totalEmissiveRadiance += warm * litK * 1.5 * uNight;`,
+        totalEmissiveRadiance += warm * litK * 1.5 * uNight;
+        // Rooms behind the glass: a ray cast into a box per window, so offices have depth as you pass.
+        vec3 toP = vWP - cameraPosition; float dist = length(toP), near = 1. - smoothstep(110., 260., dist);
+        if(near > .01 && glassK > .3){
+          vec3 dx = dFdx(vWP), dy = dFdy(vWP); vec2 ux = dFdx(vF), uy = dFdy(vF); float det = ux.x * uy.y - uy.x * ux.y;
+          vec3 T = normalize((dx * uy.y - dy * ux.y) * sign(det)); vec3 Nw = normalize(cross(dx, dy)); vec3 V = toP / dist; if(dot(Nw, V) > 0.) Nw = -Nw;
+          vec3 rd = vec3(dot(V, T), V.y, -dot(V, Nw)); vec2 pos = roomF * roomS; float wide = max(roomS.x, 3.4); pos.x = mod(vF.x, wide);
+          vec3 size = vec3(wide, roomS.y, 6.); vec3 far3 = vec3(rd.x > 0. ? size.x - pos.x : pos.x, rd.y > 0. ? size.y - pos.y : pos.y, size.z) / max(abs(rd), vec3(1e-3));
+          float h = min(far3.x, min(far3.y, far3.z)); vec3 hit = vec3(pos, 0.) + rd * h; float rnd = h21(vec2(floor(vF.x / wide), cellId.y) + vB.x * 17.);
+          vec3 room = mix(vec3(.62, .6, .56), vec3(.5, .56, .62), rnd); float shade = 1. - .5 * hit.z / size.z;
+          if(far3.y < far3.x && far3.y < far3.z) room *= rd.y > 0. ? 1.05 + 1.6 * step(abs(fract(hit.x / 1.7) - .5), .13) * step(abs(fract(hit.z / 2.) - .5), .3) : .42;
+          else if(far3.z < far3.x) room *= .75 + .25 * step(.5, fract(hit.x * .9 + rnd));
+          float blind = step(rnd, .35) * step(1. - rnd * 1.6, pos.y / size.y); room = mix(room, vec3(.8, .78, .74), blind);
+          float fr = pow(1. - max(dot(-V, Nw), 0.), 3.);
+          totalEmissiveRadiance += room * shade * glassK * near * (1. - fr) * (.05 + .1 * step(.4, rnd) + .4 * uNight * step(.45, rnd));
+        }`,
       )
       // Lower floors sit in the city's own shade.
       .replace(
         '#include <opaque_fragment>',
-        `outgoingLight *= mix(.5, 1., smoothstep(0., 55., vF.y + vTop * 90.));\n#include <opaque_fragment>`,
+        `{ // Glass mirrors the rest of the city, not just the sky.
+          vec3 V = normalize(vWP - cameraPosition), Nw = inverseTransformDirection(normal, viewMatrix), R = reflect(V, Nw);
+          float az = atan(R.z, R.x) * 9. + dot(vWP.xz, vec2(.006, -.005)), b = floor(az), sky = .05 + .42 * pow(h11(b + 3.7), 1.6), in_ = fract(az);
+          float m = (1. - smoothstep(sky - .012, sky + .012, R.y)) * smoothstep(0., .04, in_) * smoothstep(1., .96, in_);
+          vec3 other = mix(uHorizon * .3, diffuseColor.rgb * .42, .4) * (.72 + .28 * step(.5, fract(R.y * 46.)));
+          outgoingLight = mix(outgoingLight, other + totalEmissiveRadiance, m * glassK * .72);
+        }
+        outgoingLight *= mix(.62, 1., smoothstep(0., 40., vF.y + vTop * 90.));\n#include <opaque_fragment>`,
       );
   });
 }
 
-const PALETTES: Record<string, string[]> = {
-  education: ['#a5b7bd', '#8fa9b8', '#b7ab9b'],
-  finance: ['#3f8f86', '#4a9aa8', '#2d6f77', '#7fb5a8'],
-  engineering: ['#3c7fc0', '#5a9bd6', '#2c5f9e', '#84b4d8'],
-  product: ['#5f8fc0', '#4f9cb8', '#93a9c4', '#6fa3a8', '#4c7ba6'],
-  design: ['#b98f8c', '#a27c8c', '#c4a596', '#7f9fc4'],
-  sales: ['#b89a72', '#c9b08a', '#5c94b8', '#a08468'],
-  people: ['#c4ad66', '#6aa1b8', '#a89a6c', '#8bb8c4'],
-  operations: ['#a88674', '#5b8fae', '#8f7f80', '#8aa8b8', '#4f7f98'],
-  health: ['#53a8a4', '#7cc0bb', '#4c8fa8', '#a4d0cc'],
-  general: ['#5f93b8', '#7faac4', '#4a7aa0', '#9ab8c8'],
+/** One family of coated glass and pale stone for the whole city, with a quiet accent for each line of work. */
+const GLASS = ['#7fb0b6', '#8db7cc', '#6d9fb9', '#9dc0bc', '#a8bfcd', '#5f93a8'];
+const ACCENT: Record<string, string[]> = {
+  education: ['#b9b3a4', '#a5b7bd'],
+  finance: ['#4f9a8c', '#6fae9f'],
+  engineering: ['#4d8ec9', '#6aa6d8'],
+  product: ['#6f9ccf', '#7fb2d2'],
+  design: ['#c79fa0', '#b8a0c4'],
+  sales: ['#cfae83', '#c9b99a'],
+  people: ['#c9b985', '#a9b8a0'],
+  operations: ['#b8a08e', '#7fa3b8'],
+  health: ['#63b0ab', '#8cc4bf'],
+  general: ['#8fb0c4', '#9ab8c8'],
 };
 
 export interface City {
@@ -300,9 +328,13 @@ export function buildCity(t: Track, quality: number): City {
       bi = Math.min(buckets - 1, Math.floor(near.i / BUCKET));
     const campus = st.kind === 'education',
       park = campus ? rng.chance(0.55) : rng.chance(0.07);
-    slabs[bi].push(
-      inst(x, QUAY - 6, z, CELL + 0.02, 6, CELL + 0.02, 0, park ? '#7fa35c' : '#c9c6bd', [park ? 1 : 0, 0, 0, 0]),
-    );
+    const slab = inst(x, QUAY - 6, z, CELL + 0.02, 6, CELL + 0.02, 0, park ? '#7fa35c' : '#d3d0c8', [
+      park ? 1 : 0,
+      0,
+      0,
+      0,
+    ]);
+    slabs[bi].push(slab);
     const road = near.d - t.half - 5;
     const plant = (n: number) => {
       for (let k = 0; k < n; k++) {
@@ -331,6 +363,21 @@ export function buildCity(t: Track, quality: number): City {
       continue;
     }
     if (park && rng.chance(0.75)) continue;
+    // Room for the grandstands.
+    const along = near.i * t.ds;
+    if (
+      near.d < 62 &&
+      ((along > t.startS - 40 && along < t.startS + 130) || (along > t.finishS - 130 && along < t.finishS + 60))
+    )
+      continue;
+    // Nothing grows through a milestone ring.
+    if (
+      t.landmarks.some((l) => {
+        const q = onTrack(t, l.s, 0, 0);
+        return Math.hypot(q.x - x, q.z - z) < 58;
+      })
+    )
+      continue;
     const lev = st.level,
       far = Math.min(1, near.d / 330);
     const r = rng.next();
@@ -346,8 +393,15 @@ export function buildCity(t: Track, quality: number): City {
         : rng.pick([0.5, 0.5, 1.5, 2.5, 3.5]);
     const w = foot * rng.range(0.82, 1),
       d = foot * rng.range(0.82, 1),
-      col = rng.pick(PALETTES[campus ? 'education' : st.field]);
+      col = rng.chance(0.3) ? rng.pick(ACCENT[campus ? 'education' : st.field]) : rng.pick(GLASS);
     towers[bi][shape].push(inst(x, QUAY - 0.1, z, w, h, d, 0, col, [rng.next(), style, rng.range(0.25, 0.75), 0]));
+    slab.b[1] = w / 2;
+    slab.b[2] = d / 2;
+    if (h > 55 && foot < 27) {
+      towers[bi][0].push(inst(x, QUAY - 0.1, z, w + 7, 9.4, d + 7, 0, col, [rng.next(), 1.5, 0.8, 0]));
+      slab.b[1] += 3.5;
+      slab.b[2] += 3.5;
+    }
     count++;
     if (shape === 0 && h > 24 && quality > 0)
       roofs[bi].push(
@@ -371,13 +425,19 @@ export function buildCity(t: Track, quality: number): City {
   const glass = facade();
   const ground = fx(new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0 }), 'ground', (s) => {
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aB; varying vec3 vL; varying float vPark;')
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec4 aB; varying vec3 vL; varying float vPark; varying vec2 vFoot;',
+      )
       .replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\nvL = vec3(position.x, normal.y, position.z); vPark = aB.x;',
+        '#include <begin_vertex>\nvL = vec3(position.x, normal.y, position.z); vPark = aB.x; vFoot = aB.yz;',
       );
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>\n${HASH}\nvarying vec3 vL; varying float vPark;`)
+      .replace(
+        '#include <common>',
+        `#include <common>\n${HASH}\nvarying vec3 vL; varying float vPark; varying vec2 vFoot;`,
+      )
       .replace(
         '#include <map_fragment>',
         `
@@ -386,7 +446,8 @@ export function buildCity(t: Track, quality: number): City {
       float along = max(a.x, a.y) == a.x ? vWP.z : vWP.x;
       float dash = (1. - smoothstep(.1, .2, e)) * step(.5, fract(along / 7.));
       vec3 base = diffuseColor.rgb * (.86 + .22 * vn(vWP.xz * .22));
-      if(vL.y > .5){ base = mix(base, vec3(.15, .16, .175), street); base = mix(base, vec3(.62), kerb); base = mix(base, vec3(.85), dash * street); }
+      vec2 fq = abs(vL.xz) * 46.0 - vFoot; float ao = vFoot.x > 0. ? smoothstep(-.5, 7., length(max(fq, 0.))) : 1.;
+      if(vL.y > .5){ base = mix(base, vec3(.25, .25, .255), street); base = mix(base, vec3(.62), kerb); base = mix(base, vec3(.85), dash * street); base *= mix(.5, 1., ao); }
       else base = vec3(.45, .44, .42) * (.8 + .3 * vn(vec2(along * .3, vWP.y * 2.)));
       diffuseColor.rgb = base;`,
       );
@@ -398,6 +459,17 @@ export function buildCity(t: Track, quality: number): City {
         '#include <begin_vertex>\nfloat sw = sin(uTime * 1.3 + instanceMatrix[3].x) * .02 * position.y; transformed.x += sw;',
       )
       .replace('varying vec3 vWP;', 'varying vec3 vWP; uniform float uTime;');
+    // Dappled foliage instead of flat facets.
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', `#include <common>\n${HASH}`)
+      .replace(
+        '#include <color_fragment>',
+        '#include <color_fragment>\n{ vec2 lp = vWP.xz * 2.6 + vWP.y * vec2(1.7, 2.3); float lf = vn(lp) * .55 + vn(lp * 2.9) * .45; diffuseColor.rgb *= .52 + .95 * lf; }',
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        '#include <normal_fragment_maps>\n{ vec2 lp = vWP.xz * 3.4 + vWP.y * vec2(2.1, 1.3); normal = normalize(normal + (vec3(vn(lp), vn(lp + 7.), vn(lp + 13.)) - .5) * 1.1); }',
+      );
   });
   const plain = fx(new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.3 }), 'plain');
 

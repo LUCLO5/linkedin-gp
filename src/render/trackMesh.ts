@@ -3,7 +3,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { fmtDuration, fmtMonth, fmtRange } from '../career/types';
 import type { Track } from '../track/types';
 import { FIELD_COLOR, fx, HASH, SIGN, U } from './shared';
-import { roadPaint, signTexture, SignText } from './signs';
+import { Rng } from '../core/rng';
+import { fitText, FONT, roadPaint, signTexture, SignText } from './signs';
 
 /** World position of a point s metres along, d metres left, h metres above the road. */
 export function onTrack(t: Track, s: number, d: number, h: number, out = new THREE.Vector3()): THREE.Vector3 {
@@ -67,7 +68,7 @@ export interface TrackVisual {
   zones: THREE.Mesh[];
 }
 
-export function buildTrack(t: Track): TrackVisual {
+export function buildTrack(t: Track, quality: number): TrackVisual {
   const g = new THREE.Group(),
     line = new THREE.Group(),
     H = t.half;
@@ -81,15 +82,18 @@ export function buildTrack(t: Track): TrackVisual {
   };
 
   const road = fx(
-    new THREE.MeshStandardMaterial({ color: '#54565a', roughness: 0.74, metalness: 0, side: THREE.DoubleSide }),
+    new THREE.MeshStandardMaterial({ color: '#66655f', roughness: 0.78, metalness: 0, side: THREE.DoubleSide }),
     'road',
     (s) => {
       s.uniforms.uMarks = { value: new THREE.Vector2(t.startS, t.finishS) };
       s.vertexShader = s.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec2 vR;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvR = uv;');
+        .replace('#include <common>', '#include <common>\nattribute vec4 aX; varying vec2 vR; varying float vK;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvR = uv; vK = aX.w;');
       s.fragmentShader = s.fragmentShader
-        .replace('#include <common>', `#include <common>\n${HASH}\nvarying vec2 vR; uniform vec2 uMarks; float wetK;`)
+        .replace(
+          '#include <common>',
+          `#include <common>\n${HASH}\nvarying vec2 vR; varying float vK; uniform vec2 uMarks; float wetK;`,
+        )
         .replace(
           '#include <map_fragment>',
           `
@@ -97,9 +101,13 @@ export function buildTrack(t: Track): TrackVisual {
         float grain = vn(vR * vec2(9., 7.)) * .5 + vn(vR * vec2(1.3, .12)) * .5;
         vec3 c = diffuseColor.rgb * (.8 + .36 * grain);
         c *= 1. - .16 * (smoothstep(1.3, .3, abs(ad - 2.2)));                       // tyre-worn lanes
-        float edgeL = smoothstep(.12 + px, .12, abs(ad - 7.25));
+        float edgeL = smoothstep(.1 + px, .1, abs(ad - 6.75));
         float dash = smoothstep(.09 + px, .09, abs(ad - 2.65)) * smoothstep(-py, py, 3. - mod(vR.y, 9.));
         c = mix(c, vec3(.9), max(edgeL, dash * .85));
+        // Rumble strips on both sides of every real bend.
+        float rum = smoothstep(6.98, 7.02, ad) * smoothstep(.55, .75, abs(vK)); c = mix(c, step(.5, fract(vR.y / 3.2)) > .5 ? vec3(.9) : vec3(.78, .09, .05), rum);
+        // Seams and darker braking marks before them.
+        c *= 1. - .1 * smoothstep(.06, .0, abs(fract(vR.y / 24.) - .5) * 24. - .02);
         for(int k = 0; k < 2; k++){ float m = (vR.y - (k == 0 ? uMarks.x : uMarks.y)) / 1.1; if(m > 0. && m < 4.) c = mod(floor(m) + floor(vR.x / 1.1 + 40.), 2.) < 1. ? vec3(.92) : vec3(.03); }
         diffuseColor.rgb = c; wetK = smoothstep(.62, .8, vn(vR * vec2(.32, .035) + 7.));`,
         )
@@ -119,7 +127,7 @@ export function buildTrack(t: Track): TrackVisual {
           '#include <map_fragment>',
           `
         float side = sign(vR.x), h = abs(vR.x) - 1.; // 0 at the road, 1 on the lip, 2 at the outer foot
-        vec3 c = mix(vec3(.84, .85, .86), vec3(.7, .72, .75), step(.5, fract(vR.y / 12.)) * .5);
+        vec3 c = mix(vec3(.2, .21, .23), vec3(.83, .83, .81), smoothstep(.2, .24, h)); c *= 1. - .35 * smoothstep(.03, .0, abs(fract(vR.y / 6.) - .5) - .0) * step(h, 1.); c = mix(c, vec3(.5, .52, .55), step(1., h));
         float outer = step(.0, -vX.w * side), sev = smoothstep(.75, 1.05, abs(vX.w)) * outer * step(h, 1.);
         float ch = step(.5, fract(vR.y / 5. + abs(h - .5) * .9 * -1.));
         c = mix(c, ch > .5 ? vec3(1., .6, .02) : vec3(.03), sev);
@@ -141,11 +149,18 @@ export function buildTrack(t: Track): TrackVisual {
   for (let a = 0; a < t.n - 1; a += CH) {
     const b = Math.min(t.n - 1, a + CH);
     const r = new THREE.Mesh(
-      sweep(t, a, b, [
-        [-H, 0, -H],
-        [0, 0, 0],
-        [H, 0, H],
-      ]),
+      sweep(
+        t,
+        a,
+        b,
+        [
+          [-H, 0, -H],
+          [0, 0, 0],
+          [H, 0, H],
+        ],
+        1,
+        extra,
+      ),
       road,
     );
     r.receiveShadow = true;
@@ -229,6 +244,9 @@ export function buildTrack(t: Track): TrackVisual {
   g.add(line);
 
   supports(t, g, deck);
+  roadside(t, g, quality);
+  wallBanners(t, g);
+  grandstands(t, g);
   t.stages.forEach((s) => {
     if (s.kind === 'gap') suspensionBridge(t, s.s0, s.s1 - 40, g);
   });
@@ -644,4 +662,223 @@ function milestones(t: Track, g: THREE.Group) {
     o.rotation.y = headingAt(t, l.s);
     g.add(o);
   });
+}
+
+const up = new THREE.Vector3(0, 1, 0);
+const place = (t: Track, s: number, d: number, h: number, turn = 0, size = new THREE.Vector3(1, 1, 1)) =>
+  new THREE.Matrix4().compose(
+    onTrack(t, s, d, h),
+    new THREE.Quaternion().setFromAxisAngle(up, headingAt(t, s) + turn),
+    size,
+  );
+function instances(geo: THREE.BufferGeometry, mat: THREE.Material, list: THREE.Matrix4[], shadow: boolean) {
+  const m = new THREE.InstancedMesh(geo, mat, list.length);
+  list.forEach((q, i) => m.setMatrixAt(i, q));
+  m.castShadow = shadow;
+  m.computeBoundingSphere();
+  return m;
+}
+const solid = (parts: THREE.BufferGeometry[]) =>
+  mergeGeometries(
+    parts.map((p) => {
+      const n = p.index ? p.toNonIndexed() : p;
+      n.deleteAttribute('uv');
+      return n;
+    }),
+  )!;
+
+/** Lamps and flags right at the edge of the road: the things whose passing tells you how fast you are going. */
+function roadside(t: Track, g: THREE.Group, quality: number) {
+  const pole = solid([
+    new THREE.CylinderGeometry(0.09, 0.15, 9.4, 8).translate(0, 4.7, 0),
+    new THREE.CylinderGeometry(0.06, 0.08, 3.6, 6).rotateZ(Math.PI / 2 - 0.14).translate(-1.7, 9.5, 0),
+    new THREE.BoxGeometry(1.5, 0.12, 0.42).rotateZ(-0.1).translate(-3.5, 9.72, 0),
+  ]);
+  const lamp = new THREE.BoxGeometry(1.3, 0.05, 0.32).rotateZ(-0.1).translate(-3.5, 9.64, 0),
+    flag = new THREE.PlaneGeometry(1.15, 3.3, 5, 1).translate(0.78, 6.6, 0);
+  const lampMat = fx(
+    new THREE.MeshStandardMaterial({ color: '#fff', emissive: '#ffd9a0', emissiveIntensity: 1 }),
+    'lamp',
+    (s) => {
+      s.fragmentShader = s.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        'totalEmissiveRadiance *= .5 + 9. * uNight;',
+      );
+    },
+  );
+  const step = quality > 1 ? 34 : 50;
+  const chunks = 6,
+    per = Math.ceil(t.finishS / chunks);
+  for (let c = 0; c < chunks; c++) {
+    const poles: THREE.Matrix4[] = [],
+      flags = new Map<string, THREE.Matrix4[]>();
+    for (let s = c * per + 20, k = 0; s < Math.min(t.finishS + 200, (c + 1) * per); s += step, k++) {
+      const st = t.stages[t.stageOf[Math.min(t.n - 1, Math.round(s / t.ds))]];
+      if (st.kind === 'gap') continue;
+      const side = k % 2 ? 1 : -1,
+        m = place(t, s, side * (t.half + 0.42), 0.6, side > 0 ? 0 : Math.PI);
+      // The arm reaches back over the road from whichever side it stands on.
+      poles.push(
+        place(t, s, side * (t.half + 0.42), 0.6, side > 0 ? Math.PI : 0).multiply(
+          new THREE.Matrix4().makeScale(-1, 1, -1),
+        ),
+      );
+      const col = FIELD_COLOR[st.field];
+      flags.set(col, [...(flags.get(col) ?? []), m]);
+    }
+    if (!poles.length) continue;
+    const p = instances(pole, steel(), poles, quality > 1),
+      l = instances(lamp, lampMat, poles, false);
+    p.layers.set(1);
+    l.layers.set(1);
+    g.add(p, l);
+    for (const [col, list] of flags) {
+      const mat = fx(
+        new THREE.MeshStandardMaterial({ color: col, roughness: 0.8, side: THREE.DoubleSide }),
+        'flag',
+        (s) => {
+          s.vertexShader = s.vertexShader
+            .replace('#include <common>', 'uniform float uTime;\n#include <common>')
+            .replace(
+              '#include <begin_vertex>',
+              '#include <begin_vertex>\nfloat fk = max(0., position.x - .2); transformed.z += sin(uTime * 5. - position.x * 4. + instanceMatrix[3].x) * .22 * fk;',
+            );
+        },
+      );
+      const f = instances(flag, mat, list, false);
+      f.layers.set(1);
+      g.add(f);
+    }
+  }
+}
+
+/** Trackside advertising, except that every sponsor is somewhere you worked. */
+function wallBanners(t: Track, g: THREE.Group) {
+  for (const st of t.stages) {
+    if (st.kind === 'gap') continue;
+    const cv = document.createElement('canvas');
+    cv.width = 1024;
+    cv.height = 64;
+    const c = cv.getContext('2d')!,
+      col = FIELD_COLOR[st.field],
+      light = ['education', 'people', 'general'].includes(st.field);
+    c.fillStyle = col;
+    c.fillRect(0, 0, 1024, 64);
+    c.fillStyle = light ? '#10233f' : '#fff';
+    c.textBaseline = 'middle';
+    const f = fitText(c, st.place, 960, 50, 900, 1, 20);
+    c.font = `900 ${f.size}px ${FONT}`;
+    const w = c.measureText(f.lines[0]).width + 60;
+    const n = Math.max(1, Math.round(1024 / w)),
+      gap = 1024 / n;
+    for (let i = 0; i < n; i++) c.fillText(f.lines[0], i * gap + (gap - w + 60) / 2, 36);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    const mat = fx(
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.55,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+      'banner',
+    );
+    const parts: THREE.BufferGeometry[] = [],
+      len = 12;
+    for (let s = st.s0 + 44; s < st.s1 - 40; s += 74)
+      for (const q of [-1, 1]) {
+        const k0 = Math.round(s / t.ds),
+          k1 = k0 + len;
+        if (k1 >= t.n || Math.abs(t.kappa[k0]) > 0.006 || Math.abs(t.kappa[k1]) > 0.006) continue;
+        const b = sweep(t, k0, k1, [
+            [q * (t.half - 0.01), 0.25, 0],
+            [q * (t.half + 0.1), 0.88, 1],
+          ]),
+          u = b.attributes.uv;
+        for (let i = 0; i < u.count; i++) {
+          const y = u.getX(i),
+            x = (u.getY(i) - k0 * t.ds) / (len * t.ds);
+          u.setXY(i, q > 0 ? x : 1 - x, y);
+        }
+        // Read left to right from the driver's seat on either wall.
+        parts.push(b);
+      }
+    if (!parts.length) continue;
+    const m = new THREE.Mesh(mergeGeometries(parts)!, mat);
+    m.receiveShadow = true;
+    m.layers.set(1);
+    g.add(m);
+  }
+}
+
+/** Two stands full of people at the start, two at the line. */
+function grandstands(t: Track, g: THREE.Group) {
+  const seat: THREE.BufferGeometry[] = [],
+    ROWS = 9,
+    L = 58;
+  for (let r = 0; r < ROWS; r++)
+    seat.push(new THREE.BoxGeometry(1.5, 0.9 + r * 0.85 + 6, L).translate(r * 1.5, (0.9 + r * 0.85 - 6) / 2, 0));
+  seat.push(new THREE.BoxGeometry(17, 0.35, L + 4).rotateZ(-0.1).translate(6.2, 14.6, 0));
+  for (const z of [-26, -9, 9, 26])
+    seat.push(
+      new THREE.BoxGeometry(0.5, 21, 0.5).translate(13.6, 4.5, z),
+      new THREE.BoxGeometry(0.3, 9, 0.3).rotateZ(1.1).translate(9.8, 12.4, z),
+    );
+  const base = solid(seat),
+    white = fx(new THREE.MeshStandardMaterial({ color: '#eceae5', roughness: 0.6 }), 'plain');
+  const person = solid([
+    new THREE.CapsuleGeometry(0.24, 0.5, 1, 5).translate(0, 0.45, 0),
+    new THREE.IcosahedronGeometry(0.16, 0).translate(0, 1.02, 0),
+  ]);
+  const crowd = fx(new THREE.MeshStandardMaterial({ roughness: 0.9 }), 'crowd', (s) => {
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', 'uniform float uTime;\n#include <common>')
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\ntransformed.y += max(0., sin(uTime * 7. + instanceMatrix[3].x * 3.1 + instanceMatrix[3].z * 1.7)) * .28;',
+      );
+  });
+  const rng = new Rng(t.seed ^ 0x77),
+    cols = ['#0a4ea3', '#ffffff', '#ffc72c', '#ee4e34', '#1c2a40', '#7fb0b6', '#d9d4c8'],
+    stands: THREE.Matrix4[] = [],
+    people: THREE.Matrix4[] = [],
+    tint: THREE.Color[] = [];
+  for (const s of [t.startS + 34, t.finishS - 44])
+    for (const q of [-1, 1]) {
+      const m = place(t, s, q * (t.half + 4.2), 0.2, q > 0 ? 0 : Math.PI);
+      stands.push(m);
+      for (let r = 0; r < ROWS; r++)
+        for (let z = -L / 2 + 1; z < L / 2 - 1; z += 0.85) {
+          if (rng.chance(0.22)) continue;
+          const k = rng.range(0.72, 0.9);
+          people.push(
+            m
+              .clone()
+              .multiply(
+                new THREE.Matrix4().compose(
+                  new THREE.Vector3(r * 1.5, 0.9 + r * 0.85, z + rng.range(-0.15, 0.15)),
+                  new THREE.Quaternion(),
+                  new THREE.Vector3(k, k, k),
+                ),
+              ),
+          );
+          tint.push(new THREE.Color(rng.pick(cols)));
+        }
+    }
+  const st = instances(base, white, stands, true);
+  st.receiveShadow = true;
+  g.add(st);
+  const half = Math.floor(people.length / 2);
+  for (const [a, b] of [
+    [0, half],
+    [half, people.length],
+  ]) {
+    const c = instances(person, crowd, people.slice(a, b), false);
+    tint.slice(a, b).forEach((x, i) => c.setColorAt(i, x));
+    c.layers.set(1);
+    g.add(c);
+  }
 }

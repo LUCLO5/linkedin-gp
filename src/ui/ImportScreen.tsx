@@ -1,5 +1,5 @@
 import { DragEvent, useEffect, useState } from 'react';
-import { cleanProfile, emptyProfile, importFiles } from '../career/importers';
+import { cleanProfile, emptyProfile, importFiles, profileFromText } from '../career/importers';
 import { CareerProfile, Month, monthInput, parseMonth, thisMonth } from '../career/types';
 
 const blankJob = () => ({ company: '', title: '', start: null as Month | null, end: null as Month | null });
@@ -68,7 +68,8 @@ export function ImportScreen({
     [busy, setBusy] = useState(false),
     [read, setRead] = useState(''),
     [over, setOver] = useState(false),
-    [skills, setSkills] = useState(() => d.skills.join(', '));
+    [skills, setSkills] = useState(() => d.skills.join(', ')),
+    [pasted, setPasted] = useState('');
   const up = (p: Partial<Draft>) => setD((o) => ({ ...o, ...p }));
   const list = <K extends 'positions' | 'education' | 'certifications' | 'milestones'>(
     k: K,
@@ -94,6 +95,19 @@ export function ImportScreen({
     } finally {
       setBusy(false);
     }
+  };
+  const paste = () => {
+    const p = profileFromText(pasted);
+    setErr('');
+    if (!p.positions.length)
+      return setErr(
+        'No jobs with dates were found in that text. Copy the Experience section, including the dates, or add your jobs below.',
+      );
+    setD((o) => ({ ...p, name: p.name === 'Unnamed driver' ? o.name : p.name, slug: link?.slug }));
+    setSkills(p.skills.join(', '));
+    setRead(
+      `Read ${p.positions.length} jobs, ${p.education.length} schools and ${p.skills.length} skills. Check them below.`,
+    );
   };
   const build = () => {
     const jobs = d.positions.filter((p) => p.title.trim() || p.company.trim());
@@ -169,6 +183,15 @@ export function ImportScreen({
             />
           </label>
           <small>Files are read inside this page and never uploaded. Your career is saved only on this device.</small>
+          <div className="paste">
+            <label>
+              No file? Open your profile, select everything on the page, copy it, and paste it here.
+              <textarea id="f-paste" rows={3} value={pasted} onChange={(e) => setPasted(e.target.value)} />
+            </label>
+            <button className="go" disabled={!pasted.trim()} onClick={paste}>
+              Read my jobs
+            </button>
+          </div>
         </div>
         {read && (
           <p className="ok" role="status">

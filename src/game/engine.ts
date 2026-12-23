@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { CareerProfile } from '../career/types';
 import { fmtMonth } from '../career/types';
 import { clamp } from '../core/dmath';
+import { assistInput } from '../physics/assist';
 import { botInput } from '../physics/bot';
 import { GhostPose, InputLog, newPose, Trajectory } from '../physics/replay';
 import { TICK, VehicleSim } from '../physics/vehicle';
@@ -16,6 +17,7 @@ import { Sky } from '../render/sky';
 import { buildTrack, onTrack, TrackVisual } from '../render/trackMesh';
 import { makeWater } from '../render/water';
 import { generateTrack } from '../track/generate';
+import { kv } from '../records/store';
 import type { Track } from '../track/types';
 import { Sound } from './audio';
 import { Action, Input } from './input';
@@ -24,6 +26,8 @@ export type Phase = 'idle' | 'attract' | 'intro' | 'countdown' | 'race' | 'finis
 export interface GhostEntry {
   name: string;
   color: string;
+  /** Rivals are real cars; your own best and friends are holograms. */
+  solid?: boolean;
   run: Trajectory;
 }
 export interface Hud {
@@ -67,14 +71,20 @@ export interface RaceResult {
 export interface Quality {
   level: 0 | 1 | 2 | 3;
   ratio: number;
+  /** Effects already given up on this device: 1 mirror water, 2 half-rate shadows, 3 smaller sky. */
+  steps: number;
 }
+/**
+ * Starts from what the screen deserves and lets `adapt` step down if the frame rate says otherwise.
+ * Core counts are not a guide to graphics power: iPhones under-report theirs on purpose.
+ */
 export function pickQuality(): Quality {
-  const coarse = matchMedia('(pointer: coarse)').matches,
-    cores = navigator.hardwareConcurrency || 4;
-  if (coarse) return { level: cores >= 6 ? 1 : 0, ratio: Math.min(devicePixelRatio, cores >= 6 ? 1.35 : 1.1) };
-  return cores >= 8
-    ? { level: 3, ratio: Math.min(devicePixelRatio, 1.5) }
-    : { level: 2, ratio: Math.min(devicePixelRatio, 1.15) };
+  const phone = matchMedia('(pointer: coarse)').matches,
+    memory = (navigator as { deviceMemory?: number }).deviceMemory ?? 8;
+  const remembered = Math.max(0, Math.min(3, Number(kv.get('steps', 0)) || 0));
+  if (phone && memory <= 3) return { level: 1, ratio: Math.min(devicePixelRatio, 1.5), steps: remembered };
+  if (phone) return { level: 2, ratio: Math.min(devicePixelRatio, 2), steps: remembered };
+  return { level: 3, ratio: Math.min(devicePixelRatio, 1.75), steps: remembered };
 }
 
 export class GameEngine {
@@ -113,6 +123,7 @@ export class GameEngine {
   onLost: () => void = () => {};
   paused = false;
   showLine = true;
+  assist = false;
   camMode = 0;
   private sky: Sky;
   private post: Post;
@@ -178,8 +189,7 @@ export class GameEngine {
     sh.normalBias = 0.12;
     const R = q >= 2 ? 95 : 70;
     Object.assign(sh.camera, { left: -R, right: R, top: R, bottom: -R });
-    this.water = makeWater(this.sky.cube.texture, q >= 2);
-    this.scene.add(this.water);
+    this.applySteps();
     this.car = new CarVisual('#e8381f');
     this.car.root.visible = false;
     this.scene.add(this.car.root);
@@ -229,10 +239,11 @@ export class GameEngine {
     }
     this.track = t;
     this.profile = profile;
+    this.car.setPlate(profile.name.split(' ')[0]);
     const w = new THREE.Group();
     progress('Laying the road', 0.45);
     await breathe();
-    this.vis = buildTrack(t);
+    this.vis = buildTrack(t, this.quality.level);
     w.add(this.vis.group);
     progress('Raising the city', 0.65);
     await breathe();
@@ -333,7 +344,7 @@ export class GameEngine {
     this.vis!.certs.forEach((c) => (c.visible = true));
     this.vis!.zones.forEach((z) => ((z.material as THREE.ShaderMaterial).uniforms.uHit.value = 0));
     for (const e of opts.ghosts) {
-      const car = new CarVisual('#fff', e.color),
+      const car = e.solid ? new CarVisual(e.color, { fades: true }) : new CarVisual('#fff', { hologram: e.color }),
         tag = nameTag(e.name, e.color);
       this.scene.add(car.root, tag);
       this.ghosts.push({ e, car, pose: newPose(), tag });
@@ -373,30 +384,57 @@ export class GameEngine {
     cancelAnimationFrame(this.raf);
   }
 
-  /** Trades resolution for frame rate until the game holds a steady pace on this machine. */
+  /** Trades resolution, then effects, for frame rate until the game holds a steady pace on this machine. */
   private slowFor = 0;
   private fastFor = 0;
   private adapt(dt: number) {
-    if (dt <= 0 || document.hidden) return;
+    if (dt <= 0 || document.hidden || this.covered || this.paused) return;
     this.fpsAvg += (1 / dt - this.fpsAvg) * 0.05;
     this.hud.fps = this.fpsAvg;
-    if (this.phase === 'idle' || this.phaseT < 1.5) return;
-    if (this.fpsAvg < 47) {
+    if (this.phase === 'idle' || this.phaseT < 1) return;
+    if (this.fpsAvg < 50) {
       this.slowFor += dt;
       this.fastFor = 0;
     } else if (this.fpsAvg > 57.5) {
       this.fastFor += dt;
       this.slowFor = 0;
     } else this.slowFor = this.fastFor = 0;
-    if (this.slowFor > 1.2 && this.scale > 0.5) {
-      this.scale = Math.max(0.5, this.scale - 0.12);
+    if (this.slowFor > 0.9) {
       this.slowFor = 0;
-      this.resize();
-    } else if (this.fastFor > 9 && this.scale < 1) {
-      this.scale = Math.min(1, this.scale + 0.08);
+      if (this.scale > 0.71) {
+        this.scale -= 0.1;
+        this.resize();
+      } else if (this.quality.steps < 3) {
+        this.quality.steps++;
+        kv.set('steps', this.quality.steps);
+        this.applySteps();
+      } else if (this.scale > 0.5) {
+        this.scale -= 0.1;
+        this.resize();
+      }
+    } else if (this.fastFor > 8 && this.scale < 1) {
+      this.scale = Math.min(1, this.scale + 0.1);
       this.fastFor = 0;
       this.resize();
     }
+  }
+  private applySteps() {
+    const { steps, level } = this.quality,
+      mirror = level >= 2 && steps < 1;
+    if (!this.water || this.water.userData.mirror !== mirror) {
+      const at = this.water?.position.clone();
+      if (this.water) {
+        this.scene.remove(this.water);
+        this.water.geometry.dispose();
+        (this.water.material as THREE.Material).dispose();
+        (this.water as unknown as { dispose?: () => void }).dispose?.();
+      }
+      this.water = makeWater(this.sky.cube.texture, mirror);
+      this.water.userData.mirror = mirror;
+      if (at) this.water.position.copy(at);
+      this.scene.add(this.water);
+    }
+    this.renderer.shadowMap.autoUpdate = steps < 2;
   }
 
   /** One frame of game time. Also the entry point tests use to step the game without a display loop. */
@@ -450,7 +488,7 @@ export class GameEngine {
           break;
         }
       } else {
-        b = forced ?? this.input.read();
+        b = forced ?? (this.assist ? assistInput(this.sim!, this.input.read()) : this.input.read());
         this.log.push(b);
       }
       s.step(b);
@@ -616,6 +654,7 @@ export class GameEngine {
       yaw: s.yawRate,
       brake: brake || this.phase === 'finished',
       boost: s.boosting && this.phase === 'race',
+      air: !s.grounded,
     });
     for (const g of this.ghosts) {
       g.e.run.at(this.phase === 'race' || this.phase === 'finished' ? s.tick * TICK : 0, g.pose);
@@ -623,7 +662,9 @@ export class GameEngine {
       g.car.root.position.set(q.x, q.y, q.z);
       g.car.root.rotation.set(0, q.h, 0, 'YXZ');
       g.car.animate(dt, { v: q.v, steer: 0, vl: 0, yaw: 0, brake: false, boost: false });
-      g.car.setAlpha(clamp((g.car.root.position.distanceTo(this.car.root.position) - 1.5) / 6, 0, 1));
+      g.car.setAlpha(
+        clamp((g.car.root.position.distanceTo(this.car.root.position) - 2.2) / 4.5, g.e.solid ? 0.12 : 0, 1),
+      );
       const d = this.cam.position.distanceTo(g.car.root.position);
       g.tag.position.set(q.x, q.y + 2.1 + d * 0.012, q.z);
       const k = clamp(d * 0.05, 0.9, 6);
@@ -963,7 +1004,8 @@ export class GameEngine {
       sun = this.sky.sun;
     const tod =
       this.phase === 'attract' || this.phase === 'race' || this.phase === 'finished' ? this.hud.progress : 0.02;
-    this.sky.update(this.scene, tod, this.frame, this.quality.level >= 2 ? 1 : 3);
+    this.sky.update(this.scene, tod, this.frame, this.quality.steps > 2 ? 6 : this.quality.level > 2 ? 1 : 2);
+    if (!this.renderer.shadowMap.autoUpdate) this.renderer.shadowMap.needsUpdate = this.frame % 2 === 0;
     // Snap the shadow frustum to texels so edges do not crawl.
     const fwd = this.cam.getWorldDirection(new THREE.Vector3()),
       R = this.quality.level >= 2 ? 95 : 70,

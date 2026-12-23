@@ -16,20 +16,7 @@ interface Note {
   title: string;
   sub?: string;
 }
-let nid = 0;
-
-export function Hud({
-  ref,
-  track,
-  engine,
-  settings,
-  set,
-  against,
-  paused,
-  intro,
-  onQuit,
-  onRestart,
-}: {
+interface Props {
   ref: RefObject<HudHandle | null>;
   track: Track;
   engine: GameEngine;
@@ -40,38 +27,47 @@ export function Hud({
   intro: boolean;
   onQuit: () => void;
   onRestart: () => void;
-}) {
-  const r = useRef<Record<string, HTMLElement | null>>({}),
-    [notes, setNotes] = useState<Note[]>([]),
+}
+let nid = 0;
+/** How far the thumb travels for full lock, in CSS pixels. */
+const REACH = 58;
+const buzz = (ms: number) => {
+  try {
+    navigator.vibrate?.(ms);
+  } catch {
+    /* not every phone has it */
+  }
+};
+
+export function Hud({ ref, track, engine, settings, set, against, paused, intro, onQuit, onRestart }: Props) {
+  const el = useRef<Record<string, HTMLElement | null>>({}),
+    last = useRef<Record<string, string>>({});
+  const [notes, setNotes] = useState<Note[]>([]),
     [split, setSplit] = useState<{ t: number; d: number | null } | null>(null),
     [stage, setStage] = useState(0),
-    last = useRef<Record<string, string>>({});
+    [soon, setSoon] = useState<string | null>(null);
   const at = (k: string) => (e: HTMLElement | null) => {
-    r.current[k] = e;
+    if (el.current[k] !== e && k === 'soonD') delete last.current[k];
+    el.current[k] = e;
   };
   const touch = matchMedia('(pointer: coarse)').matches;
+
   // Direct DOM writes: these change every frame and never need a React render.
   const text = (k: string, v: string) => {
-    if (last.current[k] !== v) {
-      last.current[k] = v;
-      const e = r.current[k];
-      if (e) e.textContent = v;
-    }
+    if (last.current[k] === v || !el.current[k]) return;
+    last.current[k] = v;
+    el.current[k].textContent = v;
   };
   const css = (k: string, p: string, v: string) => {
-    const id = k + p;
-    if (last.current[id] !== v) {
-      last.current[id] = v;
-      r.current[k]?.style.setProperty(p, v);
-    }
+    if (last.current[k + p] === v) return;
+    last.current[k + p] = v;
+    el.current[k]?.style.setProperty(p, v);
   };
   const cls = (k: string, c: string, on: boolean) => {
-    const id = k + '.' + c,
-      v = String(on);
-    if (last.current[id] !== v) {
-      last.current[id] = v;
-      r.current[k]?.classList.toggle(c, on);
-    }
+    const id = k + '.' + c;
+    if (last.current[id] === String(on)) return;
+    last.current[id] = String(on);
+    el.current[k]?.classList.toggle(c, on);
   };
   useEffect(() => {
     last.current = {};
@@ -84,18 +80,21 @@ export function Hud({
         setNotes([]);
         setSplit(null);
         setStage(0);
+        setSoon(null);
         last.current = {};
       },
       event(e) {
         if (e.type === 'stage') {
           setStage(e.index);
+          setSoon(null);
           setSplit({ t: e.time, d: e.delta });
-          setTimeout(() => setSplit((s) => (s?.t === e.time ? null : s)), 2600);
+          setTimeout(() => setSplit((s) => (s?.t === e.time ? null : s)), 1900);
         }
         if (e.type === 'note') {
           const n = { id: ++nid, kind: e.kind, title: e.title, sub: e.sub };
           setNotes((o) => [...o.slice(-2), n]);
-          setTimeout(() => setNotes((o) => o.filter((x) => x.id !== n.id)), 2400);
+          setTimeout(() => setNotes((o) => o.filter((x) => x.id !== n.id)), 2000);
+          if (touch) buzz(e.kind === 'boost' ? 25 : 12);
         }
       },
       frame(h) {
@@ -106,19 +105,22 @@ export function Hud({
         text('pos', String(h.position));
         text('field', `/${h.field}`);
         css('rpm', '--v', h.rpm.toFixed(2));
-        css('boost', '--v', h.boost.toFixed(3));
+        css('boost', '--v', h.boost.toFixed(2));
         cls('boost', 'on', h.boosting);
+        css('fire', '--v', h.boost.toFixed(2));
+        cls('fire', 'fire', h.boosting);
         css('drift', '--v', h.charge.toFixed(2));
         cls('drift', 'on', h.drifting);
         css('drift', '--c', ['#fff', '#5fc0ff', '#ffc72c', '#ff7ab0'][h.tier]);
         css('car', 'left', `${(h.progress * 100).toFixed(2)}%`);
-        if (h.next) {
-          text('nextL', h.next.label);
+        // The next thing in the career takes over the title line as you close in on it.
+        const near = h.next && h.next.dist < 260 && h.time > 1 ? h.next.label : null;
+        setSoon((s) => (s === near ? s : near));
+        if (near)
           text(
-            'nextD',
-            `${Math.round((h.next.dist * (settings.mph ? 1.09361 : 1)) / 10) * 10} ${settings.mph ? 'yd' : 'm'}`,
+            'soonD',
+            `${Math.round((h.next!.dist * (settings.mph ? 1.09361 : 1)) / 10) * 10} ${settings.mph ? 'yd' : 'm'}`,
           );
-        }
         const t = h.turn;
         cls('turn', 'show', !!t);
         if (t) {
@@ -126,36 +128,66 @@ export function Hud({
           cls('turn', 'fast', t.tooFast);
           text('turnV', String(Math.round((t.speed * u) / 5) * 5));
         }
-        const c =
-          engine.phase === 'countdown' ? String(h.count || 1) : engine.phase === 'race' && h.time < 0.9 ? 'Go' : '';
-        text('count', c);
+        text(
+          'count',
+          engine.phase === 'countdown' ? String(h.count || 1) : engine.phase === 'race' && h.time < 0.9 ? 'Go' : '',
+        );
       },
     }),
-    [settings, engine],
+    [settings, engine, touch],
   );
 
   const s = track.stages[stage],
     pct = (v: number) => `${(Math.max(0, Math.min(1, (v - track.startS) / track.length)) * 100).toFixed(2)}%`;
-  const hold = (k: 'brake' | 'drift' | 'boost') => ({
-    onPointerDown: (e: PointerEvent) => {
-      e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      engine.input.touch[k] = true;
-    },
-    onPointerUp: () => {
-      engine.input.touch[k] = false;
-    },
-    onPointerCancel: () => {
-      engine.input.touch[k] = false;
-    },
-    onContextMenu: (e: { preventDefault(): void }) => e.preventDefault(),
-  });
-  const steer = (e: PointerEvent<HTMLDivElement>) => {
+
+  // --- touch ---
+  const origin = useRef(0);
+  const steerFrom = (e: PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    origin.current = e.clientX;
     const b = e.currentTarget.getBoundingClientRect(),
-      x = ((e.clientX - b.left) / b.width) * 2 - 1,
-      m = Math.max(0, Math.abs(x) - 0.08) / 0.62;
-    engine.input.touch.steer = -Math.sign(x) * Math.min(1, m);
-    e.currentTarget.style.setProperty('--x', String(Math.max(-1, Math.min(1, x))));
+      k = el.current.stick!;
+    k.style.left = `${Math.max(60, e.clientX - b.left)}px`;
+    k.style.top = `${Math.min(b.height - 60, e.clientY - b.top)}px`;
+    k.style.setProperty('--x', '0');
+  };
+  const steerTo = (e: PointerEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    let x = (e.clientX - origin.current) / REACH;
+    // The centre follows an over-stretched thumb, so changing direction is instant.
+    if (Math.abs(x) > 1) {
+      origin.current = e.clientX - Math.sign(x) * REACH;
+      x = Math.sign(x);
+    }
+    engine.input.touch.steer = -Math.sign(x) * Math.abs(x) ** 1.35;
+    el.current.stick!.style.setProperty('--x', x.toFixed(2));
+  };
+  const steerEnd = () => {
+    engine.input.touch.steer = 0;
+    const k = el.current.stick;
+    if (k) {
+      k.style.left = k.style.top = '';
+      k.style.setProperty('--x', '0');
+    }
+  };
+  const hold = (k: 'brake' | 'drift' | 'boost') => {
+    const off = (e: PointerEvent<HTMLElement>) => {
+      engine.input.touch[k] = false;
+      e.currentTarget.classList.remove('on');
+    };
+    return {
+      onPointerDown: (e: PointerEvent<HTMLElement>) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        e.currentTarget.classList.add('on');
+        engine.input.touch[k] = true;
+        buzz(8);
+      },
+      onPointerUp: off,
+      onPointerCancel: off,
+      onLostPointerCapture: off,
+      onContextMenu: (e: { preventDefault(): void }) => e.preventDefault(),
+    };
   };
   useEffect(() => {
     engine.input.touch.active = touch;
@@ -165,21 +197,28 @@ export function Hud({
     };
   }, [engine, touch]);
 
+  const toggle = (k: 'line' | 'notes' | 'assist', label: string) => (
+    <label>
+      <input type="checkbox" checked={settings[k]} onChange={(e) => set({ [k]: e.target.checked })} />
+      {label}
+    </label>
+  );
+
   return (
-    <div className={'hud' + (touch ? ' touch' : '') + (intro ? ' intro' : '')}>
+    <div className={'hud' + (touch ? ' touch' : '')}>
       {intro ? (
         <button className="skip" onClick={() => engine.skipIntro()}>
-          {touch ? 'Tap to skip' : 'Press Enter to skip'}
+          {touch ? 'Skip' : 'Press Enter to skip'}
         </button>
       ) : (
         <>
           <div className="tl">
-            <div className="time" ref={at('time')}>
-              0:00.000
-            </div>
             <div className="pos">
               <b ref={at('pos')}>1</b>
               <span ref={at('field')} />
+            </div>
+            <div className="time" ref={at('time')}>
+              0:00.000
             </div>
           </div>
           <div className="line">
@@ -201,15 +240,15 @@ export function Hud({
               <u ref={at('car')} />
             </div>
             {settings.notes && (
-              <div className="now">
-                <b>{s.kind === 'gap' ? 'Career break' : s.title}</b>
-                <span>{s.kind === 'gap' ? 'Open water' : s.place}</span>
+              <div className={'now' + (soon ? ' soon' : '')}>
+                <b>{soon ?? (s.kind === 'gap' ? 'Career break' : s.title)}</b>
+                {soon ? (
+                  <span key="d" ref={at('soonD')} />
+                ) : (
+                  <span key="p">{s.kind === 'gap' ? 'Open water' : s.place}</span>
+                )}
               </div>
             )}
-          </div>
-          <div className="next">
-            <span ref={at('nextL')} />
-            <b ref={at('nextD')} />
           </div>
           {split && (
             <div className={'split ' + (split.d === null ? '' : split.d <= 0 ? 'up' : 'down')}>
@@ -228,7 +267,7 @@ export function Hud({
             </div>
           </div>
           {settings.notes && (
-            <div className="notes" aria-live="off">
+            <div className="notes">
               {notes.map((n) => (
                 <div key={n.id} className={n.kind}>
                   <b>{n.title}</b>
@@ -238,13 +277,13 @@ export function Hud({
             </div>
           )}
           <div className="cluster">
-            <div className="drift" ref={at('drift')}>
-              <i />
-            </div>
             <div className="num">
               <b ref={at('speed')}>0</b>
               <span>{settings.mph ? 'mph' : 'km/h'}</span>
               <em ref={at('gear')}>1</em>
+            </div>
+            <div className="drift" ref={at('drift')}>
+              <i />
             </div>
             <div className="rpm" ref={at('rpm')}>
               <i />
@@ -255,43 +294,38 @@ export function Hud({
             </div>
           </div>
           <div className="count" ref={at('count')} aria-live="assertive" />
+          {touch && (
+            <>
+              <div
+                className="zone"
+                onPointerDown={steerFrom}
+                onPointerMove={steerTo}
+                onPointerUp={steerEnd}
+                onPointerCancel={steerEnd}
+                onContextMenu={(e) => e.preventDefault()}
+              >
+                <div className="stick" ref={at('stick')}>
+                  <i />
+                </div>
+              </div>
+              <div className="btns">
+                <button {...hold('boost')} className="b" ref={at('fire')}>
+                  Boost
+                </button>
+                <button {...hold('brake')} className="s">
+                  Brake
+                </button>
+                <button {...hold('drift')} className="d">
+                  Drift
+                </button>
+              </div>
+            </>
+          )}
           <button className="pausebtn" aria-label="Pause" onClick={() => engine.setPaused(true)}>
             <svg viewBox="0 0 24 24">
               <path d="M6 4h4v16H6zM14 4h4v16h-4z" />
             </svg>
           </button>
-          {touch && (
-            <div className="pads">
-              <div
-                className="steer"
-                onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  steer(e);
-                }}
-                onPointerMove={(e) => e.buttons && steer(e)}
-                onPointerUp={(e) => {
-                  engine.input.touch.steer = 0;
-                  e.currentTarget.style.setProperty('--x', '0');
-                }}
-                onPointerCancel={() => {
-                  engine.input.touch.steer = 0;
-                }}
-              >
-                <i />
-              </div>
-              <div className="btns">
-                <button {...hold('boost')} className="b">
-                  Boost
-                </button>
-                <button {...hold('drift')} className="d">
-                  Drift
-                </button>
-                <button {...hold('brake')} className="s">
-                  Brake
-                </button>
-              </div>
-            </div>
-          )}
         </>
       )}
       {paused && (
@@ -308,14 +342,9 @@ export function Hud({
               Leave the race
             </button>
             <div className="toggles">
-              <label>
-                <input type="checkbox" checked={settings.line} onChange={(e) => set({ line: e.target.checked })} />
-                Racing line
-              </label>
-              <label>
-                <input type="checkbox" checked={settings.notes} onChange={(e) => set({ notes: e.target.checked })} />
-                Career notes
-              </label>
+              {toggle('assist', 'Driving help')}
+              {toggle('line', 'Racing line')}
+              {toggle('notes', 'Career notes')}
               <label>
                 <input type="checkbox" checked={!settings.muted} onChange={(e) => set({ muted: !e.target.checked })} />
                 Sound

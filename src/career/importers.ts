@@ -207,6 +207,109 @@ export function profileFromPdfRuns(runs: PdfRun[]): CareerProfile {
   return cleanProfile(p);
 }
 
+const KIND = /^(full-time|part-time|self-employed|freelance|contract|internship|apprenticeship|seasonal|permanent)\b/i;
+const HEAD =
+  /^(about|activity|experience|education|licenses & certifications|licenses and certifications|certifications|skills|top skills|projects|volunteering|volunteer experience|honors & awards|languages|interests|recommendations|courses|publications|organizations|featured|people also viewed|more profiles for you|people you may know)$/i;
+
+/** Text selected on a LinkedIn profile page and pasted in. The page repeats most lines for screen readers. */
+export function profileFromText(text: string): CareerProfile {
+  const p = emptyProfile();
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) =>
+      l
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter(
+      (l) =>
+        l &&
+        !/^(show all|see more|…see more|follow|connect|message|endorse|show credential|company logo)/i.test(l) &&
+        !/logo$/i.test(l),
+    );
+  const t: string[] = [];
+  for (const l of lines) {
+    const prev = t[t.length - 1];
+    if (l === prev) continue;
+    if (prev && prev.length > 3 && l === prev + prev) continue;
+    t.push(
+      l.length > 6 && l.length % 2 === 0 && l.slice(0, l.length / 2) === l.slice(l.length / 2)
+        ? l.slice(0, l.length / 2)
+        : l,
+    );
+  }
+  const first = t.findIndex((l) => HEAD.test(l));
+  if (first > 0) {
+    p.name = t[0].length < 60 ? t[0] : '';
+    const h = t
+      .slice(1, first)
+      .find(
+        (l) => l.length > 8 && !/^(he|she|they)\/|^\W?\s?(1st|2nd|3rd)|connections|followers|contact info/i.test(l),
+      );
+    p.headline = h ?? '';
+  }
+  // Without a heading, treat the whole paste as the experience list.
+  let sec = first < 0 ? 'experience' : '',
+    group = '';
+  for (let i = 0; i < t.length; i++) {
+    const l = t[i];
+    if (HEAD.test(l)) {
+      sec = l.toLowerCase();
+      group = '';
+      continue;
+    }
+    const dates = l.match(DATE),
+      a = t[i - 1] ?? '',
+      b = t[i - 2] ?? '';
+    if (sec === 'experience') {
+      if (!dates) {
+        if (
+          /^((full-time|part-time|contract|internship) · )?\d+ (yrs?|mos?)( \d+ mos?)?$/i.test(l) &&
+          a &&
+          !HEAD.test(a)
+        )
+          group = a;
+        continue;
+      }
+      if (l.replace(DATE, '').replace(/·.*$/, '').trim().length > 3) continue;
+      let title = a,
+        company = group;
+      if (KIND.test(a)) title = b;
+      else if (/ · /.test(a) || !group) {
+        title = b;
+        company = a.split(' · ')[0];
+        group = '';
+      }
+      const start = parseMonth(dates[1]);
+      if (start !== null && title && !HEAD.test(title))
+        p.positions.push({ title, company: company || 'Company', start, end: parseMonth(dates[2]) });
+    } else if (sec === 'education' && dates) {
+      const alone = !b || HEAD.test(b) || DATE.test(b);
+      p.education.push({
+        school: alone ? a : b,
+        degree: alone ? '' : a,
+        start: parseMonth(dates[1]),
+        end: parseMonth(dates[2]),
+      });
+    } else if (/certifications/.test(sec)) {
+      const m = l.match(/^Issued (.+?)( · .*)?$/i);
+      if (m)
+        p.certifications.push({
+          name: b && !HEAD.test(b) ? b : a,
+          issuer: b && !HEAD.test(b) ? a : undefined,
+          date: parseMonth(m[1]),
+        });
+    } else if (
+      /skills/.test(sec) &&
+      l.length < 41 &&
+      !/endorse|\d+ (experience|education)|passed linkedin| at | · /i.test(l)
+    )
+      p.skills.push(l);
+  }
+  return cleanProfile(p);
+}
+
 async function readPdf(buf: ArrayBuffer): Promise<CareerProfile> {
   const pdf = await import('pdfjs-dist');
   pdf.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;

@@ -2,8 +2,10 @@
 
 A 3D racing game that turns a professional career into a race track, inspired by [git.gp](https://www.git.gp/). An independent project, not affiliated with LinkedIn.
 
-![Drifting through a corner on the demo track](docs/drift.jpg)
-![A career break, built as a suspension bridge](docs/bridge.jpg)
+**[Play it](https://linkedin-gp.luclonsdale5.workers.dev)**
+
+![Driving at a milestone ring on the demo track](docs/ring.jpg)
+![The run to the finish at sunset](docs/finish.jpg)
 
 ```bash
 npm install
@@ -41,11 +43,11 @@ The day also passes as you drive: sunrise at school, sunset today.
 | V, L, C, M        | Camera, racing line, career notes, sound      |
 | R, Esc            | Restart, pause                                |
 
-Phones get on-screen controls and accelerate by themselves. Standard gamepads work too.
+Phones accelerate by themselves: slide your left thumb to steer. Driving help is on by default there; it only adjusts the inputs, so assisted laps replay and rank like any other. Standard gamepads work too.
 
 ## Getting a profile in
 
-LinkedIn does not allow third parties to read a profile from its URL, and its open API returns only a name and photo. So the game reads what LinkedIn gives members: the **Save to PDF** export, or the **data archive** ZIP or CSVs. Jobs can also be typed in. Files are parsed in the browser. Nothing leaves the device unless the player posts a time or copies a race code.
+LinkedIn does not allow third parties to read a profile from its URL, and its open API returns only a name and photo. So the game reads what LinkedIn gives members: the **Save to PDF** export, or the **data archive** ZIP or CSVs. Text copied from a profile page can be pasted in, and jobs can be typed by hand. Files are parsed in the browser. Nothing leaves the device unless the player posts a time or copies a race code.
 
 ## Layout
 

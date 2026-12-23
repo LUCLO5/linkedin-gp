@@ -14,11 +14,11 @@ interface Key {
 }
 /** One working life, one day: sunrise at school, noon mid-career, golden hour today. */
 const KEYS: Key[] = [
-  { t: 0, el: 9, zen: '#3d6fae', hor: '#f6c7a4', sun: '#ffb27a', sunI: 3.6, amb: 0.8, night: 0.3 },
-  { t: 0.22, el: 27, zen: '#1f66c4', hor: '#cfe0ea', sun: '#ffe6c2', sunI: 4.6, amb: 1, night: 0 },
-  { t: 0.5, el: 46, zen: '#1a62c9', hor: '#b9dcf0', sun: '#fff3df', sunI: 5, amb: 1.05, night: 0 },
-  { t: 0.76, el: 23, zen: '#3a70b0', hor: '#ecd6bb', sun: '#ffd9a0', sunI: 4.7, amb: 0.95, night: 0.08 },
-  { t: 1, el: 7, zen: '#34508a', hor: '#ffae6c', sun: '#ff9348', sunI: 4, amb: 0.72, night: 0.75 },
+  { t: 0, el: 14, zen: '#4d86c6', hor: '#f3dcc4', sun: '#ffd9ae', sunI: 4.2, amb: 1.05, night: 0.12 },
+  { t: 0.2, el: 30, zen: '#2f7ccb', hor: '#d9e8ee', sun: '#ffefd8', sunI: 4.8, amb: 1.1, night: 0 },
+  { t: 0.5, el: 47, zen: '#2272c8', hor: '#c9e3f0', sun: '#fff6e8', sunI: 5, amb: 1.12, night: 0 },
+  { t: 0.76, el: 25, zen: '#3f7dbd', hor: '#eadfcc', sun: '#ffe2b4', sunI: 4.8, amb: 1.05, night: 0.06 },
+  { t: 1, el: 9, zen: '#40629c', hor: '#ffbf88', sun: '#ffa65c', sunI: 4.4, amb: 0.9, night: 0.62 },
 ];
 
 const DIRS = /* glsl */ `
@@ -224,7 +224,7 @@ export class Sky {
     U.uNight.value = L(a.night, b.night, f);
     this.sun.color.copy(U.uSunCol.value);
     this.sun.intensity = L(a.sunI, b.sunI, f);
-    this.hemi.color.copy(U.uZenith.value).lerp(new THREE.Color('#ffffff'), 0.6);
+    this.hemi.color.copy(U.uZenith.value).lerp(new THREE.Color('#fff6ea'), 0.72);
     this.hemi.groundColor.copy(U.uHorizon.value).multiplyScalar(0.45);
     this.hemi.intensity = 0.8 * L(a.amb, b.amb, f);
   }

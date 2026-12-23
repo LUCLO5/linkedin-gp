@@ -25,6 +25,8 @@ export interface Settings {
   muted: boolean;
   notes: boolean;
   line: boolean;
+  /** Light steering and corner-speed help. On by default on phones. */
+  assist: boolean;
 }
 export interface Finish {
   result: RaceResult;
@@ -42,6 +44,7 @@ const defaults: Settings = {
   muted: false,
   notes: true,
   line: true,
+  assist: matchMedia('(pointer: coarse)').matches,
 };
 /** Which leaderboard a track belongs to. Goes by the track itself, so a friend's race code for the demo still posts to the demo board. */
 export function boardOf(t: Track): { kind: 'demo' | 'daily' | 'track'; id: string } {
@@ -95,6 +98,7 @@ export function App() {
     if (!e) return;
     e.setPaint(settings.paint);
     e.sound.setMuted(settings.muted);
+    e.assist = settings.assist;
     if (e.showLine !== settings.line) e.setLine(settings.line);
   }, [settings, screen]);
 
@@ -161,7 +165,8 @@ export function App() {
     setPaused(false);
     const ghosts: GhostEntry[] = e.paces.map((p) => ({
       name: p.name,
-      color: { gold: '#ffc72c', silver: '#d6e2ec', bronze: '#dc9152' }[p.medal],
+      color: { gold: '#e2a30f', silver: '#c3cad1', bronze: '#a45a2c' }[p.medal],
+      solid: true,
       run: p.run,
     }));
     const pb = getPB(t.id);

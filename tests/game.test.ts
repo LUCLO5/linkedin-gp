@@ -1,9 +1,16 @@
 import { describe, expect, test } from 'vitest';
 import { analyzeCareer } from '../src/career/analyze';
 import { DEMO_PROFILE, dailyProfile } from '../src/career/demo';
-import { emptyProfile, parseLinkedInUrl, profileFromCsvs, sanitizeProfile } from '../src/career/importers';
+import {
+  emptyProfile,
+  parseLinkedInUrl,
+  profileFromCsvs,
+  profileFromText,
+  sanitizeProfile,
+} from '../src/career/importers';
 import { CareerProfile, ym } from '../src/career/types';
 import { datan2, dcos, dsin } from '../src/core/dmath';
+import { assistInput } from '../src/physics/assist';
 import { botInput } from '../src/physics/bot';
 import { botRun, InputLog, replayRun } from '../src/physics/replay';
 import { packInput, VehicleSim } from '../src/physics/vehicle';
@@ -108,6 +115,25 @@ describe('driving', () => {
     );
     expect(sim.finishTime).toBeGreaterThan(paceCars(t)[0].time + 3);
   });
+  test('driving help rescues a late, wobbly thumb', () => {
+    // A quarter second behind the road, over-correcting, never braking.
+    const lap = (help: boolean) => {
+      const sim = new VehicleSim(t),
+        late: number[] = [];
+      while (!sim.finished && sim.tick < 40000) {
+        late.push((botInput(sim, 1) & 15) - 7);
+        const raw = late[Math.max(0, late.length - 30)] / 7 + Math.sin(sim.tick * 0.021) * 0.3;
+        const b = packInput(Math.max(-1, Math.min(1, raw)), true, false, false, false);
+        sim.step(help ? assistInput(sim, b) : b);
+      }
+      return { time: sim.finishTime, walls: sim.wallHits };
+    };
+    const off = lap(false),
+      on = lap(true);
+    console.log('sloppy thumb', off, 'with help', on);
+    expect(on.walls).toBeLessThan(off.walls);
+    expect(on.time).toBeLessThan(off.time);
+  });
   test('ramps fly and drifts charge a boost', () => {
     let air = 0;
     const sim = new VehicleSim(t);
@@ -162,6 +188,55 @@ describe('import', () => {
     expect(p.positions[1]).toMatchObject({ title: 'Senior Analyst', start: ym(2021, 3), end: null });
     expect(p.skills).toEqual(['Excel', 'SQL']);
     expect(p.certifications[0].date).toBe(ym(2022, 5));
+  });
+  test('text copied from a profile page', () => {
+    const dup = (l: string) => l + '\n' + l;
+    const p = profileFromText(
+      [
+        'Riley Marchetti',
+        'Audit Associate at Dunmore & Pike',
+        '500+ connections',
+        'Experience',
+        'Dunmore & Pike logo',
+        dup('Dunmore & Pike'),
+        dup('Full-time · 2 yrs 4 mos'),
+        'Senior Audit Associate',
+        'Senior Audit Associate',
+        dup('Jan 2026 - Present · 1 yr'),
+        'Dallas, Texas',
+        'Audit Associate',
+        'Full-time',
+        'Sep 2024 - Jan 2026 · 1 yr 5 mos',
+        'Led fieldwork.',
+        dup('Project Intern'),
+        dup('Brazos Custom Homes · Internship'),
+        dup('May 2022 - Dec 2023 · 1 yr 8 mos'),
+        'Education',
+        'Fenwick University',
+        'BBA, Accounting',
+        'Aug 2020 – May 2024',
+        'Licenses & certifications',
+        'Certified Fraud Examiner',
+        'ACFE',
+        'Issued Mar 2025 · Expires Mar 2028',
+        'Skills',
+        'Auditing',
+        '3 endorsements',
+        'Excel',
+      ].join('\n'),
+    );
+    expect(p.positions.map((q) => [q.title, q.company, q.start, q.end])).toEqual([
+      ['Senior Audit Associate', 'Dunmore & Pike', ym(2026, 1), null],
+      ['Audit Associate', 'Dunmore & Pike', ym(2024, 9), ym(2026, 1)],
+      ['Project Intern', 'Brazos Custom Homes', ym(2022, 5), ym(2023, 12)],
+    ]);
+    expect(p).toMatchObject({
+      name: 'Riley Marchetti',
+      headline: 'Audit Associate at Dunmore & Pike',
+      skills: ['Auditing', 'Excel'],
+    });
+    expect(p.education[0]).toMatchObject({ school: 'Fenwick University', degree: 'BBA, Accounting' });
+    expect(p.certifications[0]).toMatchObject({ name: 'Certified Fraud Examiner', issuer: 'ACFE', date: ym(2025, 3) });
   });
   test('hostile input is tamed', () => {
     const p = sanitizeProfile({

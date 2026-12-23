@@ -61,9 +61,9 @@ export class Post {
         }
         float ca = speed * .0045 * dot(c, c) * 4.; if(ca > .0002){ col.r = mix(col.r, texture2D(t, vUv - c * ca).r, .6); col.b = mix(col.b, texture2D(t, vUv + c * ca).b, .6); }
         col += texture2D(bloom, vUv).rgb * .15;
-        float vig = 1. - dot(c, c) * (.62 + speed * .5); col *= vig;
-        col = aces(col * .74);
-        col = mix(vec3(dot(col, vec3(.299, .587, .114))), col, 1.13);
+        float vig = 1. - dot(c, c) * (.3 + speed * .55); col *= vig;
+        col = aces(col * .8); col = mix(col, col * col * (3. - 2. * col), .22);
+        col = mix(vec3(dot(col, vec3(.299, .587, .114))), col, 1.1);
         col += (vec3(.012, .004, -.012)) * (col - .3);
         col = pow(max(col, 0.), vec3(1. / 2.2)); col = mix(col, vec3(1.), flash); col += (h(gl_FragCoord.xy + time) - .5) / 200.;
         gl_FragColor = vec4(col * fade, 1.);
